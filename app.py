@@ -1,139 +1,132 @@
-from __future__ import annotations
+from datetime import datetime
+import streamlit as st
 
-import random
-import pandas as pd
+from magazyn import generuj_towary, niski_stan, podsumowanie_magazynu, przyjecie, wydanie
 
-KOLUMNY = ["nazwa", "liczba"]
+st.set_page_config(page_title="Magazyn — Etap 1 (usprawniony)", layout="wide")
 
-PRZYKLADOWE_TOWARY: list[tuple[str, int, int]] = [
-    ("Paleta drewniana EUR", 15, 45),
-    ("Folia stretch czarna", 8, 30),
-    ("Karton klapowy 60x40x40", 20, 80),
-    ("Taśma pakowa akrylowa", 12, 50),
-    ("Etykieta logistyczna 100x150", 25, 100),
-    ("Narożnik tekturowy ochronny", 10, 40),
-    ("Zapasowa bateria do skanera", 2, 10),
-]
+st.title("Magazyn — Etap 1 (pamięć aplikacji)")
+st.caption("Dane utrzymywane wyłącznie w pamięci sesji (bez zapisu do pliku i bez bazy danych).")
 
+# Inicjalizacja stanu sesji tylko raz na sesję użytkownika
+if "seed" not in st.session_state:
+    st.session_state["seed"] = 42
 
-def _pusty_magazyn() -> pd.DataFrame:
-    """Tworzy pusty DataFrame o wymaganych kolumnach i typach danych."""
-    return pd.DataFrame({"nazwa": pd.Series(dtype="str"), "liczba": pd.Series(dtype="int64")})
+if "towary" not in st.session_state:
+    st.session_state["towary"] = generuj_towary(seed=st.session_state["seed"])
 
+if "historia" not in st.session_state:
+    st.session_state["historia"] = []
 
-def _waliduj_df(df: pd.DataFrame) -> pd.DataFrame:
-    """Zwraca bezpieczną kopię DataFrame i sprawdza poprawność struktury."""
-    if not isinstance(df, pd.DataFrame):
-        raise TypeError("Parametr 'df' musi być obiektem pandas DataFrame.")
-    if list(df.columns) != KOLUMNY:
-        raise ValueError(f"DataFrame musi mieć kolumny {KOLUMNY}, a ma: {list(df.columns)}.")
-
-    kopia = df.copy()
-    kopia["nazwa"] = kopia["nazwa"].astype("str")
-    kopia["liczba"] = kopia["liczba"].astype("int64")
-    return kopia
+if "ostatni_komunikat" not in st.session_state:
+    st.session_state["ostatni_komunikat"] = None
 
 
-def generuj_towary(seed: int = 42) -> pd.DataFrame:
-    """Generuje powtarzalny stan początkowy magazynu dla zadanego ziarna losowości."""
-    if isinstance(seed, bool) or not isinstance(seed, int):
-        raise ValueError("Parametr 'seed' musi być liczbą całkowitą.")
-
-    rng = random.Random(seed)
-    wiersze: list[dict[str, str | int]] = []
-
-    for nazwa, min_szt, max_szt in PRZYKLADOWE_TOWARY:
-        liczba = rng.randint(min_szt, max_szt)
-        wiersze.append({"nazwa": nazwa, "liczba": liczba})
-
-    df = pd.DataFrame(wiersze, columns=KOLUMNY)
-    df["nazwa"] = df["nazwa"].astype("str")
-    df["liczba"] = df["liczba"].astype("int64")
-    return df
+def _dodaj_wpis_historii(operacja: str, nazwa: str, ilosc: int, stan_po: int) -> None:
+    """Dodaje wpis o wykonanej operacji na początek listy historii w sesji."""
+    czas = datetime.now().strftime("%H:%M:%S")
+    znak = "+" if operacja == "Przyjęcie" else "-"
+    st.session_state["historia"].insert(
+        0,
+        {
+            "czas": czas,
+            "operacja": operacja,
+            "towar": nazwa,
+            "zmiana": f"{znak}{ilosc}",
+            "stan_po": stan_po,
+        },
+    )
 
 
-def przyjecie(df: pd.DataFrame, nazwa: str, n: int) -> pd.DataFrame:
-    """Dodaje n sztuk towaru do kopii DataFrame; dopisuje nowy towar przez pd.concat."""
-    if not isinstance(nazwa, str) or not nazwa.strip():
-        raise ValueError("Nazwa towaru nie może być pusta.")
-    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
-        raise ValueError("Ilość przyjęcia musi być liczbą całkowitą większą od 0.")
+# Panel boczny: próg niskiego stanu, ziarno generowania i reset sesji
+with st.sidebar:
+    st.header("Ustawienia sesji")
+    prog_niski = st.slider("Próg niskiego stanu", min_value=0, max_value=30, value=5, step=1)
+    nowy_seed = int(st.number_input("Seed danych początkowych", min_value=0, step=1, value=st.session_state["seed"]))
 
-    nazwa_czystsza = nazwa.strip()
-    nowy_df = _waliduj_df(df)
+    if st.button("Resetuj stan początkowy", use_container_width=True):
+        st.session_state["seed"] = nowy_seed
+        st.session_state["towary"] = generuj_towary(seed=nowy_seed)
+        st.session_state["historia"] = []
+        st.session_state["ostatni_komunikat"] = f"Zresetowano magazyn (seed={nowy_seed})."
+        st.rerun()
 
-    if nowy_df.empty:
-        nowy_wiersz = pd.DataFrame([{"nazwa": nazwa_czystsza, "liczba": int(n)}], columns=KOLUMNY)
-        nowy_wiersz["nazwa"] = nowy_wiersz["nazwa"].astype("str")
-        nowy_wiersz["liczba"] = nowy_wiersz["liczba"].astype("int64")
-        return nowy_wiersz
+# Metryki podsumowujące stan magazynu
+stats = podsumowanie_magazynu(st.session_state["towary"], prog=prog_niski)
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Liczba towarów", stats["liczba_pozycji"])
+m2.metric("Łącznie sztuk", stats["suma_sztuk"])
+m3.metric(f"Niski stan (<= {prog_niski})", stats["pozycje_niski_stan"])
+m4.metric("Stan zerowy (0 szt.)", stats["pozycje_zero"])
 
-    maska = nowy_df["nazwa"] == nazwa_czystsza
-    if maska.any():
-        idx = nowy_df.index[maska][0]
-        aktualna_liczba = int(nowy_df.loc[idx, "liczba"])
-        nowy_df.loc[idx, "liczba"] = aktualna_liczba + int(n)
-        return nowy_df
+df_aktualny = st.session_state["towary"]
+lista_towarow = df_aktualny["nazwa"].tolist()
 
-    nowy_wiersz = pd.DataFrame([{"nazwa": nazwa_czystsza, "liczba": int(n)}], columns=KOLUMNY)
-    nowy_wiersz["nazwa"] = nowy_wiersz["nazwa"].astype("str")
-    nowy_wiersz["liczba"] = nowy_wiersz["liczba"].astype("int64")
-    return pd.concat([nowy_df, nowy_wiersz], ignore_index=True)
+# Formularz przyjęć i wydań
+with st.form("formularz_operacji"):
+    tryb_wpisu = st.radio(
+        "Wybór towaru",
+        options=["Istniejący towar", "Nowy towar (przyjęcie)"],
+        horizontal=True,
+    )
 
+    if tryb_wpisu == "Istniejący towar" and lista_towarow:
+        towar = st.selectbox("Towar", options=lista_towarow)
+    else:
+        towar = st.text_input("Towar", placeholder="np. Pasek spinający PP")
 
-def wydanie(df: pd.DataFrame, nazwa: str, n: int) -> pd.DataFrame:
-    """Odejmuje n sztuk towaru na kopii DataFrame; zgłasza ValueError przy braku lub niedoborze."""
-    if not isinstance(nazwa, str) or not nazwa.strip():
-        raise ValueError("Nazwa towaru nie może być pusta.")
-    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
-        raise ValueError("Ilość wydania musi być liczbą całkowitą większą od 0.")
+    ilosc = int(st.number_input("Ilość", min_value=1, step=1, value=1))
+    operacja = st.selectbox("Operacja", options=["Przyjęcie", "Wydanie"])
 
-    nazwa_czystsza = nazwa.strip()
-    nowy_df = _waliduj_df(df)
+    zatwierdz = st.form_submit_button("Zatwierdź operację")
 
-    if nowy_df.empty:
-        raise ValueError(f"Towar '{nazwa_czystsza}' nie istnieje w magazynie.")
+if zatwierdz:
+    if operacja == "Wydanie" and tryb_wpisu != "Istniejący towar":
+        st.error("Wydanie można wykonać wyłącznie dla istniejącego towaru.")
+    else:
+        try:
+            nazwa_czystsza = towar.strip()
+            if operacja == "Przyjęcie":
+                nowy_stan = przyjecie(st.session_state["towary"], nazwa_czystsza, ilosc)
+            else:
+                nowy_stan = wydanie(st.session_state["towary"], nazwa_czystsza, ilosc)
 
-    maska = nowy_df["nazwa"] == nazwa_czystsza
-    if not maska.any():
-        raise ValueError(f"Towar '{nazwa_czystsza}' nie istnieje w magazynie.")
+            stan_po_operacji = int(
+                nowy_stan.loc[nowy_stan["nazwa"] == nazwa_czystsza, "liczba"].iloc[0]
+            )
+            st.session_state["towary"] = nowy_stan
+            _dodaj_wpis_historii(operacja, nazwa_czystsza, ilosc, stan_po_operacji)
+            st.session_state["ostatni_komunikat"] = (
+                f"{operacja}: {nazwa_czystsza} ({'+' if operacja == 'Przyjęcie' else '-'}{ilosc} szt.) -> stan: {stan_po_operacji}."
+            )
+            st.rerun()
+        except ValueError as exc:
+            st.error(str(exc))
 
-    idx = nowy_df.index[maska][0]
-    stan_obecny = int(nowy_df.loc[idx, "liczba"])
+if st.session_state["ostatni_komunikat"]:
+    st.success(st.session_state["ostatni_komunikat"])
 
-    if n > stan_obecny:
-        raise ValueError(
-            f"Za mało towaru '{nazwa_czystsza}' na stanie: dostępnych {stan_obecny}, próba wydania {n}."
-        )
+# Tabela główna z wyszukiwaniem i filtrem niskiego stanu
+st.subheader("Aktualny stan magazynu")
+col_szukaj, col_filtr = st.columns([3, 1])
+with col_szukaj:
+    fraza = st.text_input("Szukaj towaru po nazwie", placeholder="Wpisz fragment nazwy...")
+with col_filtr:
+    tylko_niski = st.checkbox(f"Tylko stan <= {prog_niski}", value=False)
 
-    nowy_df.loc[idx, "liczba"] = stan_obecny - int(n)
-    return nowy_df
+df_widok = niski_stan(df_aktualny, prog=prog_niski) if tylko_niski else df_aktualny.copy()
+if fraza.strip():
+    maska_nazwy = df_widok["nazwa"].str.contains(fraza.strip(), case=False, na=False)
+    df_widok = df_widok.loc[maska_nazwy].reset_index(drop=True)
 
+st.dataframe(df_widok, use_container_width=True, hide_index=True)
 
-def niski_stan(df: pd.DataFrame, prog: int = 5) -> pd.DataFrame:
-    """Zwraca kopię wierszy, których stan magazynowy jest mniejszy lub równy progowi."""
-    if isinstance(prog, bool) or not isinstance(prog, int) or prog < 0:
-        raise ValueError("Próg stanu musi być liczbą całkowitą większą lub równą 0.")
-
-    kopia = _waliduj_df(df)
-    if kopia.empty:
-        return _pusty_magazyn()
-
-    wynik = kopia.loc[kopia["liczba"] <= int(prog)].copy()
-    return wynik.reset_index(drop=True)
-
-
-def podsumowanie_magazynu(df: pd.DataFrame, prog: int = 5) -> dict[str, int]:
-    """Zwraca podstawowe statystyki magazynu (liczba pozycji, suma sztuk, niski stan)."""
-    if isinstance(prog, bool) or not isinstance(prog, int) or prog < 0:
-        raise ValueError("Próg stanu musi być liczbą całkowitą większą lub równą 0.")
-
-    kopia = _waliduj_df(df)
-    niskie = niski_stan(kopia, prog=prog)
-
-    return {
-        "liczba_pozycji": int(len(kopia)),
-        "suma_sztuk": int(kopia["liczba"].sum()) if not kopia.empty else 0,
-        "pozycje_niski_stan": int(len(niskie)),
-        "pozycje_zero": int((kopia["liczba"] == 0).sum()) if not kopia.empty else 0,
-    }
+# Historia operacji w sesji
+st.subheader("Historia operacji w tej sesji")
+if st.session_state["historia"]:
+    st.dataframe(st.session_state["historia"], use_container_width=True, hide_index=True)
+    if st.button("Wyczyść historię"):
+        st.session_state["historia"] = []
+        st.rerun()
+else:
+    st.info("Brak zarejestrowanych operacji w bieżącej sesji.")
