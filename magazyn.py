@@ -36,6 +36,9 @@ def _waliduj_df(df: pd.DataFrame) -> pd.DataFrame:
 
 def generuj_towary(seed: int = 42) -> pd.DataFrame:
     """Generuje powtarzalny stan początkowy magazynu dla zadanego ziarna losowości."""
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError("Parametr 'seed' musi być liczbą całkowitą.")
+
     rng = random.Random(seed)
     wiersze: list[dict[str, str | int]] = []
 
@@ -118,3 +121,19 @@ def niski_stan(df: pd.DataFrame, prog: int = 5) -> pd.DataFrame:
 
     wynik = kopia.loc[kopia["liczba"] <= int(prog)].copy()
     return wynik.reset_index(drop=True)
+
+
+def podsumowanie_magazynu(df: pd.DataFrame, prog: int = 5) -> dict[str, int]:
+    """Zwraca podstawowe statystyki magazynu (liczba pozycji, suma sztuk, niski stan)."""
+    if isinstance(prog, bool) or not isinstance(prog, int) or prog < 0:
+        raise ValueError("Próg stanu musi być liczbą całkowitą większą lub równą 0.")
+
+    kopia = _waliduj_df(df)
+    niskie = niski_stan(kopia, prog=prog)
+
+    return {
+        "liczba_pozycji": int(len(kopia)),
+        "suma_sztuk": int(kopia["liczba"].sum()) if not kopia.empty else 0,
+        "pozycje_niski_stan": int(len(niskie)),
+        "pozycje_zero": int((kopia["liczba"] == 0).sum()) if not kopia.empty else 0,
+    }
